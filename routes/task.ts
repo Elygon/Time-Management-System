@@ -7,11 +7,14 @@ import Task from '../models/task'
 
 // Create Task
 router.post('/create', auth, async (req: any, res: Response) => {
-    const { title, category, startAt, dueAt, reminderMins, description, priority } = req.body
+    let { title, category, startAt, dueAt, duration, projectId, reminderMins, reminderEnabled, description, priority } = req.body
 
-    if (!title || !startAt || !dueAt) {
-        return res.status(400).json({ status: 'error', msg: 'Title, startAt and dueAt are required' })
+    if (!title || !startAt) {
+        return res.status(400).json({ status: 'error', msg: 'Title and startAt are required' })
     }
+
+    // Map UI "normal" priority to "medium"
+    if (priority === 'normal') priority = 'medium'
 
     // Validate category
     const validCategories = ['personal', 'study', 'work']
@@ -22,36 +25,55 @@ router.post('/create', auth, async (req: any, res: Response) => {
     // Validate priority
     const validPriorities = ['low', 'medium', 'high', 'urgent']
     if (priority && !validPriorities.includes(priority)) {
-        return res.status(400).json({ status: 'error', msg: 'Priority must be low, medium, high or urgent' })
+        return res.status(400).json({ status: 'error', msg: 'Priority must be low, medium (or normal), high or urgent' })
     }
 
     try {
+        const startDate = new Date(startAt)
+        if (isNaN(startDate.getTime())) {
+            return res.status(400).json({ status: 'error', msg: 'Invalid startAt date' })
+        }
+
+        // Auto-calculate dueAt from duration if dueAt was not explicitly sent
+        let computedDueAt: Date
+        if (dueAt) {
+            computedDueAt = new Date(dueAt)
+        } else if (duration && Number(duration) > 0) {
+            computedDueAt = new Date(startDate.getTime() + Number(duration) * 60 * 1000)
+        } else {
+            // default to 1 hour after startAt if neither dueAt nor duration provided
+            computedDueAt = new Date(startDate.getTime() + 60 * 60 * 1000)
+        }
+
         // Calculate reminderAt from startAt minus reminderMins
         let reminderAt: Date | undefined
-        let reminderEnabled = false
+        let isReminderOn = false
 
-        if (reminderMins !== undefined && reminderMins > 0) {
-            const startDate = new Date(startAt)
-            reminderAt = new Date(startDate.getTime() - reminderMins * 60 * 1000)
-            reminderEnabled = true
+        if (reminderEnabled !== false && reminderMins !== undefined && Number(reminderMins) > 0) {
+            reminderAt = new Date(startDate.getTime() - Number(reminderMins) * 60 * 1000)
+            isReminderOn = true
         }
 
         const task = await Task.create({
             userId: req.user._id,
-            title,
-            category,
-            startAt: new Date(startAt),
-            dueAt: new Date(dueAt),
-            reminderEnabled,
+            projectId: projectId || null,
+            title: title.trim(),
+            category: category || undefined,
+            duration: duration ? Number(duration) : undefined,
+            startAt: startDate,
+            dueAt: computedDueAt,
+            reminderEnabled: isReminderOn,
             reminderAt,
             description,
-            priority: priority ||'medium'
+            priority: priority || 'medium'
         })
 
         return res.status(201).json({ status: 'ok', msg: 'success', data: {
             _id: task._id,
+            projectId: task.projectId,
             title: task.title,
             category: task.category,
+            duration: task.duration,
             startAt: task.startAt,
             dueAt: task.dueAt,
             priority: task.priority,
@@ -69,7 +91,10 @@ router.post('/create', auth, async (req: any, res: Response) => {
 
 // Update Task
 router.post('/update', auth, async (req: any, res: Response) => {
-    const { taskId, title, category, startAt, dueAt, reminderMins, reminderEnabled, description, priority, status } = req.body
+    let { taskId, title, category, projectId, duration, startAt, dueAt, reminderMins, reminderEnabled, description, priority, status } = req.body
+
+    // Map UI "normal" priority to "medium"
+    if (priority === 'normal') priority = 'medium'
 
     // Validate enums if provided
     const validCategories = ['personal', 'study', 'work']
@@ -92,21 +117,23 @@ router.post('/update', auth, async (req: any, res: Response) => {
             return res.status(404).json({ status: 'error', msg: 'Task not found' })
         }
         
-        // Only update fileds that were actually sent
-        if (title) task.title = title
-        if (description) task.description = description
-        if (category) task.category = category
-        if (priority) task.priority = priority
-        if (startAt) task.startAt = startAt
-        if (dueAt) task.dueAt = dueAt
+        // Only update fields that were actually sent
+        if (title !== undefined) task.title = title.trim()
+        if (description !== undefined) task.description = description
+        if (category !== undefined) task.category = category
+        if (projectId !== undefined) task.projectId = projectId || null
+        if (duration !== undefined) task.duration = duration
+        if (priority !== undefined) task.priority = priority
+        if (startAt !== undefined) task.startAt = new Date(startAt)
+        if (dueAt !== undefined) task.dueAt = new Date(dueAt)
 
         // Handle reminder update
         if (reminderMins !== undefined && task.startAt) {
             task.reminderEnabled = true
             task.reminderAt = new Date(new Date(task.startAt).getTime() - reminderMins * 60 * 1000)
         }
-        if (reminderEnabled === false) {
-            task.reminderEnabled = false
+        if (reminderEnabled !== undefined) {
+            task.reminderEnabled = Boolean(reminderEnabled)
         }
 
         // If task is marked completed, record completedAt
@@ -320,5 +347,46 @@ router.post('/permanent-delete', auth, async (req: any, res: Response) => {
     }
 })
 */
+
+// Get Tasks by Date
+// Powers the Calendar page — returns all tasks for a specific day when user clicks a date
+router.post('/date', auth, async (req: any, res: Response) => {
+    const { date } = req.body // expected format: "YYYY-MM-DD" e.g. "2026-11-11"
+
+    if (!date) {
+        return res.status(400).json({ status: 'error', msg: 'date is required (format: YYYY-MM-DD)' })
+    }
+
+    try {
+        const d = new Date(date)
+        if (isNaN(d.getTime())) {
+            return res.status(400).json({ status: 'error', msg: 'Invalid date format. Use YYYY-MM-DD' })
+        }
+
+        const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0)
+        const endOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999)
+
+        const tasks = await Task.find({
+            userId: req.user._id,
+            deletedAt: { $exists: false },
+            $or: [
+                { startAt: { $gte: startOfDay, $lte: endOfDay } },
+                { dueAt: { $gte: startOfDay, $lte: endOfDay } }
+            ]
+        }).sort({ startAt: 1 }) // sorted by time so calendar shows tasks in order
+
+        return res.status(200).json({
+            status: 'ok',
+            msg: 'success',
+            count: tasks.length,
+            data: tasks
+        })
+
+    } catch (err) {
+        console.error('Tasks by date error:', err)
+        return res.status(500).json({ status: 'error', msg: 'Internal server error' })
+    }
+})
+
 
 export default router

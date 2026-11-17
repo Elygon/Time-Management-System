@@ -4,6 +4,7 @@ const router = Router()
 import auth from '../middleware/jwt'
 import TimeLog from '../models/timeLog'
 import Task from '../models/task'
+import { get7Days, getTodayReportStats, formatTime } from '../helpers/report'
 
 
 // TODAY VIEW ENDPOINT
@@ -46,6 +47,7 @@ router.post('/today', auth, async (req: any, res: Response) => {
             status: 'ok',
             msg: 'success',
             data: {
+                userName: req.user.name,
                 timeWorkedToday: {
                     totalMinutes: totalMinutesWorked,
                     formatted: timeWorkedFormatted
@@ -177,6 +179,93 @@ router.post('/current', auth, async (req: any, res: Response) => {
             data: currentTimer // returns null if no timer is running
         })
     } catch (err) {
+        return res.status(500).json({ status: 'error', msg: 'Internal server error' })
+    }
+})
+
+
+// TIME LOG HISTORY
+// Powers the "Time log" page — full list of past completed sessions + today's total
+router.post('/history', auth, async (req: any, res: Response) => {
+    try {
+        const now = new Date()
+        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0)
+        const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
+        const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0)
+        const endOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999)
+
+        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+        // Helper: "Today" / "Yesterday" / "9 Nov"
+        const getDateLabel = (date: Date): string => {
+            const d = new Date(date)
+            if (d >= startOfToday) return 'Today'
+            if (d >= startOfYesterday && d <= endOfYesterday) return 'Yesterday'
+            return `${d.getDate()} ${monthNames[d.getMonth()]}`
+        }
+
+        // 1. Today's total (powers the "Today: 2 h 15 min" header)
+        const todayLogs = await TimeLog.find({
+            userId: req.user._id,
+            status: 'completed',
+            startAt: { $gte: startOfToday, $lte: endOfToday }
+        })
+        const todayTotalMinutes = todayLogs.reduce((acc, l) => acc + (l.duration || 0), 0)
+
+        // 2. All history entries — populate task title, sort newest first
+        const logs = await TimeLog.find({
+            userId: req.user._id,
+            status: 'completed'
+        })
+        .populate('taskId', 'title')
+        .sort({ startAt: -1 })
+
+        const entries = logs.map(l => ({
+            _id: l._id,
+            taskTitle: (l.taskId as any)?.title || 'No task',
+            dateLabel: getDateLabel(l.startAt),
+            startAt: l.startAt,
+            durationMinutes: l.duration,
+            durationFormatted: formatTime(l.duration || 0)  // e.g. "30 min", "1 h 0 min"
+        }))
+
+        return res.status(200).json({
+            status: 'ok',
+            msg: 'success',
+            todayTotal: {
+                minutes: todayTotalMinutes,
+                formatted: formatTime(todayTotalMinutes)   // e.g. "2 h 15 min"
+            },
+            count: entries.length,
+            data: entries
+        })
+
+    } catch (err) {
+        console.error('Time log history error:', err)
+        return res.status(500).json({ status: 'error', msg: 'Internal server error' })
+    }
+})
+
+
+// GET REPORT DATA
+router.post('/report', auth, async (req: any, res: Response) => {
+    try {
+        const [weeklySummary, todayData] = await Promise.all([
+            get7Days(req.user._id),
+            getTodayReportStats(req.user._id)
+        ])
+
+        return res.status(200).json({
+            status: 'ok',
+            msg: 'success',
+            data: {
+                weeklySummary,
+                todayProgress: todayData.todayProgress,
+                stats: todayData.stats
+            }
+        })
+    } catch (err) {
+        console.error('Report error:', err)
         return res.status(500).json({ status: 'error', msg: 'Internal server error' })
     }
 })

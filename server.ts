@@ -45,6 +45,9 @@ app.use('/timeLog', timeLog)
 import project from './routes/project'
 app.use('/project', project)
 
+import profile from './routes/profile'
+app.use('/profile', profile)
+
 app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`)
     connectDB()
